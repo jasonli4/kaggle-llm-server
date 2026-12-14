@@ -40,11 +40,11 @@ class NotebookTests(unittest.TestCase):
 
     def test_off(self):
         with patch("subprocess.Popen") as start:
-            exec(code(16), self.ns)
+            exec(code(18), self.ns)
             start.assert_not_called()
 
     def test_quick(self):
-        exec(code(16), self.ns)
+        exec(code(18), self.ns)
         self.ns.update(TUNNEL_MODE="quick", verify_server=Mock(), server_proc=Mock())
         for log, status, message in [
             ("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed", 1, "429"),
@@ -110,7 +110,7 @@ class NotebookTests(unittest.TestCase):
                     self.ns["verify_server"]()
 
     def test_named(self):
-        exec(code(16), self.ns)
+        exec(code(18), self.ns)
         self.ns.update(TUNNEL_MODE="named", PUBLIC_HOST="llm.example.org", verify_server=Mock())
         secrets = Mock()
         secrets.UserSecretsClient.return_value.get_secret.return_value = "test-only"
