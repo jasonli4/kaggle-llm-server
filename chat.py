@@ -15,7 +15,8 @@ Commands during conversation:
 
 import argparse
 import base64
-import json
+import os
+from urllib.parse import urlsplit
 import sys
 from pathlib import Path
 
@@ -111,13 +112,25 @@ def main():
         default=2048,
         help="Max tokens per response (default: 2048)",
     )
+    parser.add_argument("--stream", action="store_true", help="Use SSE on supported endpoints")
     args = parser.parse_args()
 
-    # Normalize URL
-    base_url = args.url.rstrip("/") + "/v1"
-
-    # Connect to the server
-    client = OpenAI(base_url=base_url, api_key="none")
+    endpoint = urlsplit(args.url)
+    if (not endpoint.hostname or endpoint.username or endpoint.password
+            or endpoint.query or endpoint.fragment or endpoint.path.rstrip("/") not in ("", "/v1")
+            or not (endpoint.scheme == "https" or
+                    (endpoint.scheme == "http" and endpoint.hostname in ("127.0.0.1", "localhost", "::1")))):
+        parser.error("Use an HTTPS server URL or local HTTP endpoint, optionally ending in /v1")
+    if args.stream and endpoint.hostname.endswith(".trycloudflare.com"):
+        parser.error("Quick Tunnel does not support SSE. Omit --stream.")
+    base_url = f"{endpoint.scheme}://{endpoint.netloc}/v1"
+    key = os.getenv("LLM_API_KEY")
+    if not key:
+        from getpass import getpass
+        key = getpass("LLM_API_KEY: ")
+    if not key:
+        parser.error("An API key is required")
+    client = OpenAI(base_url=base_url, api_key=key, timeout=180, max_retries=0)
 
     # Test connection before entering the chat loop
     print(f"\n🔌 Connecting to {base_url} ...")
@@ -127,7 +140,7 @@ def main():
         print(f"✅ Connected. Available model(s): {', '.join(available)}")
     except Exception as e:
         print(f"❌ Could not connect: {e}")
-        print("   Is the server running? Did you get the URL from 'kaggle kernels output'?")
+        print("   Check Cell 5b, Cell 6 and LLM_API_KEY.")
         sys.exit(1)
 
     # Build the initial conversation history with the system prompt
@@ -204,12 +217,12 @@ def main():
         print("\nAssistant: ", end="", flush=True)
 
         try:
-            # Stream the response token by token
+            # Quick Tunnel requires non-streaming responses.
             stream = client.chat.completions.create(
                 model      = args.model,
                 messages   = history,
                 max_tokens = args.max_tokens,
-                stream     = True,
+                stream     = args.stream,
                 extra_body = {
                     # Thinking mode per request — no server restart needed
                     "chat_template_kwargs": {"enable_thinking": args.thinking},
@@ -221,13 +234,18 @@ def main():
                 },
             )
 
-            full_response = ""
-            for chunk in stream:
-                delta = chunk.choices[0].delta
-                if delta.content:
-                    print(delta.content, end="", flush=True)
-                    full_response += delta.content
-
+            if args.stream:
+                full_response = ""
+                for chunk in stream:
+                    if chunk.choices and chunk.choices[0].delta.content:
+                        text = chunk.choices[0].delta.content
+                        print(text, end="", flush=True)
+                        full_response += text
+            else:
+                full_response = stream.choices[0].message.content or ""
+                print(full_response, end="")
+            if not full_response.strip():
+                raise ValueError("Empty reply; try a larger --max-tokens value.")
             print("\n")   # newline after the streamed response
 
             # Add the assistant response to history for the next turn
