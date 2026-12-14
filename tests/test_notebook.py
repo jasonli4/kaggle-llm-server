@@ -80,22 +80,34 @@ class NotebookTests(unittest.TestCase):
                     Path(self.ns["tunnel_log"]).unlink()
 
     def test_auth_and_generation(self):
-        for anonymous in (200, 401):
+        for anonymous in (200, 302, 429, 500, 401, 403):
             api = Mock()
             self.ns.update(requests=api, MODEL_ALIAS="demo", server_proc=Mock())
             self.ns["server_proc"].poll.return_value = None
             health, models = Mock(status_code=200), Mock(status_code=200)
             health.json.return_value = {"status": "ok"}
             models.json.return_value = {"data": [{"id": "demo"}]}
-            api.get.side_effect = [health, models, Mock(status_code=anonymous)]
-            api.post.return_value.json.return_value = {"choices": [{"message": {"content": "你好"}}]}
-            if anonymous == 200:
-                with self.assertRaisesRegex(RuntimeError, "匿名"):
+            api.get.side_effect = [health, models, models]
+            ok = Mock(status_code=200)
+            ok.json.return_value = {"choices": [{"message": {"content": "你好"}}]}
+            api.post.side_effect = [Mock(status_code=anonymous), ok, ok]
+            if anonymous not in (401, 403):
+                with self.assertRaisesRegex(RuntimeError, f"匿名推理检查 HTTP {anonymous}"):
                     exec(code(14), self.ns)
-                api.post.assert_not_called()
+                self.assertEqual(api.post.call_count, 1)
             else:
                 exec(code(14), self.ns)
                 self.assertEqual(self.ns["answer"], "你好")
+                first, second, _ = api.post.call_args_list
+                self.assertTrue(first.args[0].endswith("/v1/chat/completions"))
+                self.assertNotIn("headers", first.kwargs)
+                self.assertFalse(first.kwargs["allow_redirects"])
+                self.assertEqual(second.kwargs["json"], first.kwargs["json"])
+                self.assertEqual(second.kwargs["headers"], self.ns["AUTH"])
+                api.get.side_effect = [health, models]
+                api.post.side_effect = [Mock(status_code=anonymous), Mock(status_code=401)]
+                with self.assertRaisesRegex(RuntimeError, "带密钥推理检查失败"):
+                    self.ns["verify_server"]()
 
     def test_named(self):
         exec(code(16), self.ns)
